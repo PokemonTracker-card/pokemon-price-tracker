@@ -515,29 +515,29 @@ $('#fGrid').addEventListener('click', e => { const a = e.target.closest('.c'); i
 document.querySelectorAll('[data-example]').forEach(b => b.addEventListener('click', () => { $('#fq').value = b.dataset.example; findCards(false); }));
 
 // ---------- sealed products ----------
-const SS = { langs: 'en,ja', type: '', items: [], shown: 48, chart: null, scale: 'logarithmic', sets: [], loaded: false, seq: 0 };
-const TYPE_ICON = { 'Booster Box': '📦', 'Elite Trainer Box': '🎁', 'Booster Bundle': '🧺', 'Booster Pack': '🎴', 'Collection / Box': '🗃️', Tin: '🥫', Blister: '🧷', Deck: '🃏', Display: '🏪', Case: '🚚' };
-const TYPE_COLOR = { 'Booster Box': '#facc15', 'Elite Trainer Box': '#f97316', 'Booster Bundle': '#22c55e', 'Booster Pack': '#60a5fa', 'Collection / Box': '#a78bfa', Tin: '#94a3b8', Blister: '#f472b6', Deck: '#2dd4bf', Display: '#fb7185', Case: '#64748b' };
-const sPrice = x => { const m = x.prices.find(p => p.market != null); if (m) return m.market; const d = x.prices.find(p => p.mid != null); return d ? d.mid : null; };
-const sHasMarket = x => x.prices.some(p => p.market != null);
+const SS = { langs: 'all', type: '', minPrice: '', maxPrice: '', items: [], total: 0, pricedCount: 0, lowestPrice: null, highestPrice: null, shown: 48, chart: null, scale: 'logarithmic', sets: [], loaded: false, seq: 0 };
+const TYPE_ICON = { 'UPC / Premium': '👑', 'Booster Box': '📦', 'Elite Trainer Box': '🎁', 'Booster Bundle': '🧺', 'Booster Pack': '🎴', 'Collection / Box': '🗃️', Tin: '🥫', Blister: '🧷', Deck: '🃏', Display: '🏪', Case: '🚚', 'Other Sealed': '🧩' };
+const TYPE_COLOR = { 'UPC / Premium': '#fbbf24', 'Booster Box': '#facc15', 'Elite Trainer Box': '#f97316', 'Booster Bundle': '#22c55e', 'Booster Pack': '#60a5fa', 'Collection / Box': '#a78bfa', Tin: '#94a3b8', Blister: '#f472b6', Deck: '#2dd4bf', Display: '#fb7185', Case: '#64748b', 'Other Sealed': '#38bdf8' };
+const sPrice = x => { const m = x.prices.find(p => p.market != null && p.market > 0); if (m) return m.market; const d = x.prices.find(p => p.mid != null && p.mid > 0); if (d) return d.mid; const l = x.prices.find(p => p.low != null && p.low > 0); return l ? l.low : null; };
+const sPriceBasis = x => { if (x.prices.some(p => p.market != null && p.market > 0)) return 'market'; if (x.prices.some(p => p.mid != null && p.mid > 0)) return 'listing mid'; if (x.prices.some(p => p.low != null && p.low > 0)) return 'listing low'; return ''; };
+const sHasMarket = x => sPrice(x) != null;
 function setMode(m) {
   [...$('#modes').children].forEach(b => b.classList.toggle('on', b.dataset.m === m));
-  $('#cardsView').hidden = m !== 'cards'; $('#sealedView').hidden = m !== 'sealed'; $('#findView').hidden = m !== 'find';
+  $('#cardsView').hidden = m !== 'cards'; $('#sealedView').hidden = m !== 'sealed'; $('#findView').hidden = m !== 'find'; $('#graderView').hidden = m !== 'grader';
   if (m === 'find') setTimeout(() => $('#fq').focus(), 0);
   if (m === 'sealed') {
     $('#sPokeWrap').hidden = !S.current; if (S.current) $('#sPokeName').textContent = S.current.name; else $('#sPoke').checked = false;
     if (!SS.loaded) { SS.loaded = true; loadSets(); }
     loadSealed();
   }
-  const h = m === 'sealed' ? '#sealed' : m === 'find' ? '#find' : '';
+  const h = m === 'sealed' ? '#sealed' : m === 'find' ? '#find' : m === 'grader' ? '#grader' : '';
   if (location.hash !== h) history.replaceState(null, '', location.pathname + location.search + h);
 }
 $('#modes').addEventListener('click', e => { const b = e.target.closest('button'); if (b) setMode(b.dataset.m); });
 $('#toSealed').addEventListener('click', () => { $('#sPoke').checked = true; $('#sSet').value = ''; setMode('sealed'); window.scrollTo({ top: 0 }); });
 async function loadSets() {
-  const langs = SS.langs === 'zh' ? 'zh-tw' : SS.langs;
   try {
-    const r = await api(`/api/sealed/sets?langs=${langs}`); SS.sets = r.sets;
+    const r = await api(`/api/sealed/sets?langs=${encodeURIComponent(SS.langs)}`); SS.sets = r.sets;
     const cur = $('#sSet').value;
     $('#sSet').innerHTML = '<option value="">All sets</option>' + r.sets.map(g => `<option value="${g.cat}:${g.groupId}">${esc(g.name)}${g.lang === 'ja' ? ' (JP)' : ''} — ${g.count}</option>`).join('');
     if ([...$('#sSet').options].some(o => o.value === cur)) $('#sSet').value = cur;
@@ -549,79 +549,79 @@ function renderTypes(types) {
 }
 $('#sTypes').addEventListener('click', e => { const b = e.target.closest('button'); if (!b) return; SS.type = b.dataset.t; [...$('#sTypes').children].forEach(x => x.classList.toggle('on', x === b)); if (SS.type === 'Case') $('#sNoCases').checked = false; loadSealed(); });
 $('#sLangs').addEventListener('click', e => { const b = e.target.closest('button'); if (!b) return; SS.langs = b.dataset.l; [...$('#sLangs').children].forEach(x => x.classList.toggle('on', x === b)); $('#sSet').value = ''; loadSets(); loadSealed(); });
+$('#sPriceRange').addEventListener('click', e => {
+  const b = e.target.closest('button'); if (!b) return;
+  SS.minPrice = b.dataset.min || ''; SS.maxPrice = b.dataset.max || '';
+  [...$('#sPriceRange').children].forEach(x => x.classList.toggle('on', x === b));
+  if (SS.maxPrice && Number(SS.maxPrice) <= 25 && $('#sSort').value === 'price') $('#sSort').value = 'priceAsc';
+  loadSealed();
+});
 let sqT; $('#sq').addEventListener('input', () => { clearTimeout(sqT); sqT = setTimeout(loadSealed, 250); });
-['#sSet', '#sPoke', '#sNoCases'].forEach(id => $(id).addEventListener('change', loadSealed));
-$('#sSort').addEventListener('change', renderSealedGrid); $('#sPriced').addEventListener('change', () => { SS.shown = 48; renderSealedAll(); });
+['#sSet', '#sPoke', '#sNoCases', '#sSort', '#sPriced'].forEach(id => $(id).addEventListener('change', loadSealed));
 $('#sMore').addEventListener('click', () => { SS.shown += 48; renderSealedGrid(); });
 $('#sScaleSeg').addEventListener('click', e => { const b = e.target.closest('button'); if (!b) return; SS.scale = b.dataset.s; [...$('#sScaleSeg').children].forEach(x => x.classList.toggle('on', x === b)); renderSealedChart(); });
 
 async function loadSealed() {
   const seq = ++SS.seq;
-  if (SS.langs === 'zh') {
-    SS.items = []; $('#sNotes').textContent = 'Chinese sealed products: there is no free, key-less price source for them — TCGplayer/TCGCSV only list English and Japanese products, and TCGdex (our Chinese card source) has no sealed products. Nothing is shown rather than guessing.';
-    $('#sStats').innerHTML = ''; $('#sCount').textContent = ''; renderSealedAll(); return;
-  }
-  const qs = new URLSearchParams({ langs: SS.langs });
+  const qs = new URLSearchParams({ langs: SS.langs, sort: $('#sSort').value });
   if ($('#sq').value.trim()) qs.set('q', $('#sq').value.trim());
   if (SS.type) qs.set('type', SS.type);
+  if (SS.minPrice !== '') qs.set('minPrice', SS.minPrice);
+  if (SS.maxPrice !== '') qs.set('maxPrice', SS.maxPrice);
+  if ($('#sPriced').checked) qs.set('pricedOnly', '1');
   if ($('#sNoCases').checked && SS.type !== 'Case') qs.set('exclude', 'Case');
   const set = $('#sSet').value; if (set) { const [cat, gid] = set.split(':'); qs.set('cat', cat); qs.set('groupId', gid); }
   if ($('#sPoke').checked && S.current) qs.set('pokemon', S.current.name);
   $('#sGrid').innerHTML = '<div class="skeleton"></div><div class="skeleton"></div><div class="skeleton"></div><div class="skeleton"></div>';
   try {
     const r = await api(`/api/sealed?${qs}`); if (seq !== SS.seq) return;
-    renderTypes(r.types); SS.items = r.items; SS.total = r.total; SS.shown = 48;
+    renderTypes(r.types); SS.items = r.items; SS.total = r.total; SS.pricedCount = r.pricedCount ?? r.items.length; SS.lowestPrice = r.lowestPrice ?? null; SS.highestPrice = r.highestPrice ?? null; SS.shown = 48;
     const notes = [];
-    if (r.total > r.items.length) notes.push(`Showing the ${r.items.length} highest-priced of ${r.total.toLocaleString()} matching products — search or pick a set to narrow it down.`);
-    if (SS.langs.includes('ja')) notes.push('Japanese sealed coverage is limited to what TCGplayer lists (mostly booster boxes, packs and decks).');
+    if (r.note) notes.push(r.note);
+    if (r.total > r.items.length) notes.push(`Showing the first ${r.items.length} of ${r.total.toLocaleString()} matching products for this sort — search, pick a set, or use the price range filter to narrow down.`);
+    if (SS.langs === 'all' || SS.langs.includes('ja')) notes.push('Includes English & Japanese TCGplayer sealed products down to $1 (plus any other-language sealed listings when present on TCGplayer).');
     $('#sNotes').textContent = notes.join(' ');
     renderSealedAll();
   } catch (e) { $('#sGrid').innerHTML = `<div class="notes">${esc(e.message)}</div>`; if (e.status === 503) setTimeout(loadSealed, 3000); }
 }
-function sealedFiltered() {
-  let l = SS.items.slice(); if ($('#sPriced').checked) l = l.filter(x => sPrice(x) != null);
-  const d = x => x.set.released ? Date.parse(x.set.released) : 0;
-  const sorts = { price: (a, b) => (sPrice(b) ?? -1) - (sPrice(a) ?? -1), priceAsc: (a, b) => (sPrice(a) ?? 1e12) - (sPrice(b) ?? 1e12), newest: (a, b) => d(b) - d(a), oldest: (a, b) => (d(a) || 1e15) - (d(b) || 1e15) };
-  return l.sort(sorts[$('#sSort').value]);
-}
+function sealedFiltered() { return SS.items; }
 function renderSealedAll() { renderSealedStats(); renderSealedChart(); renderSealedGrid(); }
 function renderSealedStats() {
-  if (SS.langs === 'zh') return;
   const priced = SS.items.filter(sHasMarket);
   const cheapest = t => priced.filter(x => x.type === t).sort((a, b) => sPrice(a) - sPrice(b))[0];
-  const top = priced.slice().sort((a, b) => sPrice(b) - sPrice(a))[0];
-  const bb = cheapest('Booster Box'), etb = cheapest('Elite Trainer Box');
+  const bb = cheapest('Booster Box'), etb = cheapest('Elite Trainer Box'), pk = cheapest('Booster Pack');
   $('#sStats').innerHTML = [
-    ['Products', (SS.total ?? 0).toLocaleString(), `${priced.length} shown with a market price`],
-    ['Most expensive', top ? fmt(sPrice(top)) : '—', top ? `${top.name}` : '—'],
-    ['Cheapest booster box', bb ? fmt(sPrice(bb)) : '—', bb ? bb.name : 'None in this view'],
-    ['Cheapest ETB', etb ? fmt(sPrice(etb)) : '—', etb ? etb.name : 'None in this view'],
+    ['Matching products', (SS.total ?? 0).toLocaleString(), `${(SS.pricedCount ?? priced.length).toLocaleString()} priced in USD`],
+    ['Price range', SS.lowestPrice != null ? `${fmt(SS.lowestPrice)} – ${fmt(SS.highestPrice)}` : '—', 'Full matching catalog'],
+    ['Lowest pack in view', pk ? fmt(sPrice(pk)) : '—', pk ? pk.name : 'Switch sort or filter Booster Pack'],
+    ['Lowest ETB / Box in view', (etb || bb) ? fmt(sPrice(etb || bb)) : '—', (etb || bb) ? (etb || bb).name : 'None in current slice'],
   ].map(([k, v, d]) => `<div class="stat"><div class="k">${k}</div><div class="v">${esc(v)}</div><div class="d" title="${esc(d)}">${esc(d)}</div></div>`).join('');
 }
 function renderSealedChart() {
-  const top = SS.items.filter(sHasMarket).sort((a, b) => sPrice(b) - sPrice(a)).slice(0, 20);
-  $('#sChartTitle').textContent = $('#sSet').value ? `Sealed products in ${$('#sSet').selectedOptions[0].textContent.replace(/ — \d+$/, '')}` : 'Highest-priced sealed products in this view';
-  $('#sChartSub').textContent = `Current TCGplayer market price (USD), colored by product type. Prices updated ${S.status ? new Date(S.status.pricesUpdated).toLocaleString() : ''}. Click a bar for details & history.`;
+  const top = SS.items.filter(sHasMarket).slice(0, 20);
+  const sortMode = $('#sSort').value;
+  $('#sChartTitle').textContent = $('#sSet').value ? `Sealed products in ${$('#sSet').selectedOptions[0].textContent.replace(/ — \d+$/, '')}` : sortMode === 'priceAsc' ? 'Lowest-priced sealed products in this view' : 'Top sealed products in this view';
+  $('#sChartSub').textContent = `Current TCGplayer price (USD), colored by product type. Prices updated ${S.status ? new Date(S.status.pricesUpdated).toLocaleString() : ''}. Click a bar for details & history.`;
   if (SS.chart) SS.chart.destroy();
   SS.chart = new Chart($('#sChart'), {
     type: 'bar',
-    data: { labels: top.map(x => (x.name.length > 42 ? x.name.slice(0, 40) + '…' : x.name) + (x.lang === 'ja' ? ' (JP)' : '')), datasets: [{ label: 'TCGplayer market price', data: top.map(sPrice), backgroundColor: top.map(x => TYPE_COLOR[x.type] || '#94a3b8'), borderRadius: 6, maxBarThickness: 56 }] },
+    data: { labels: top.map(x => (x.name.length > 42 ? x.name.slice(0, 40) + '…' : x.name) + (x.lang === 'ja' ? ' (JP)' : '')), datasets: [{ label: 'TCGplayer price (USD)', data: top.map(sPrice), backgroundColor: top.map(x => TYPE_COLOR[x.type] || '#94a3b8'), borderRadius: 6, maxBarThickness: 56 }] },
     options: {
       responsive: true, maintainAspectRatio: false, onClick: (e, els) => { if (els[0]) openSealed(top[els[0].index]); },
       scales: { x: { ticks: { color: '#8b93ab', maxRotation: 60, minRotation: 35, font: { size: 11 } }, grid: { display: false } },
-        y: { type: SS.scale, ticks: { color: '#8b93ab', callback: v => (SS.scale === 'logarithmic' && ![1, 10, 100, 1000, 10000, 100000].includes(v)) ? '' : fmt(v) }, grid: { color: '#1f2435' } } },
-      plugins: { legend: { display: false }, tooltip: { callbacks: { title: it => top[it[0].dataIndex].name, label: it => `${top[it.dataIndex].type}: ${fmt(it.raw)}`, afterLabel: it => top[it.dataIndex].set.name } } },
+        y: { type: SS.scale, ticks: { color: '#8b93ab', callback: v => (SS.scale === 'logarithmic' && ![1, 2, 5, 10, 50, 100, 500, 1000, 10000, 100000].includes(v)) ? '' : fmt(v) }, grid: { color: '#1f2435' } } },
+      plugins: { legend: { display: false }, tooltip: { callbacks: { title: it => top[it[0].dataIndex].name, label: it => `${top[it[0].dataIndex].type}: ${fmt(it.raw)}`, afterLabel: it => top[it[0].dataIndex].set.name } } },
     },
   });
 }
 function renderSealedGrid() {
   const list = sealedFiltered(); const slice = list.slice(0, SS.shown);
-  $('#sCount').textContent = SS.langs === 'zh' ? '' : `${list.length} products`;
-  $('#sGrid').innerHTML = slice.map(x => { const pr = sPrice(x); const v = x.prices.find(p => p.market != null) || x.prices.find(p => p.mid != null);
+  $('#sCount').textContent = `${SS.total.toLocaleString()} total · showing ${slice.length}`;
+  $('#sGrid').innerHTML = slice.map(x => { const pr = sPrice(x); const basis = sPriceBasis(x);
     return `<article class="c" data-sid="${x.id}"><div class="img sealed">${x.img ? `<img src="${esc(x.img)}" alt="${esc(x.name)}" loading="lazy">` : '<span class="noimg">No image</span>'}
-      <span class="badge">${LANG[x.lang]}</span><span class="badge r typebadge">${TYPE_ICON[x.type] || ''} ${esc(x.type)}</span></div>
+      <span class="badge">${LANG[x.lang] || esc(x.lang)}</span><span class="badge r typebadge">${TYPE_ICON[x.type] || ''} ${esc(x.type)}</span></div>
       <div class="body"><div class="name">${esc(x.name)}</div><div class="set">${esc(x.set.name)}${x.set.released ? ' · ' + new Date(x.set.released).getFullYear() : ''}</div>
-      ${pr != null ? `<div class="price">${fmt(pr)}<small>${v.market != null ? 'market' : 'listing mid'}</small></div>` : '<div class="price na">No current price</div>'}</div></article>`; }).join('') || `<div class="muted">${SS.langs === 'zh' ? '' : 'No sealed products match.'}</div>`;
+      ${pr != null ? `<div class="price">${fmt(pr)}<small>${basis}</small></div>` : '<div class="price na">No current price</div>'}</div></article>`; }).join('') || '<div class="muted">No sealed products match these filters.</div>';
   $('#sMore').hidden = list.length <= SS.shown; $('#sMore').textContent = `Show more (${list.length - SS.shown} left)`;
 }
 $('#sGrid').addEventListener('click', e => { const a = e.target.closest('[data-sid]'); if (a) openSealed(SS.items.find(x => x.id === +a.dataset.sid)); });
@@ -656,6 +656,7 @@ function openSealed(x) {
   const n = params.get('pokemon'); if (n) await choose(S.pokemon.find(p => p.name.toLowerCase() === n.toLowerCase()));
   if (location.hash === '#sealed') setMode('sealed');
   else if (location.hash === '#find') setMode('find');
+  else if (location.hash === '#grader') setMode('grader');
 })();
 
 // Session check on load. A cold start (Render wake + database wake) can take 30-60 s and may return 502/503 or time out:

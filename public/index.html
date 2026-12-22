@@ -20,7 +20,7 @@
 </header>
 
 <main>
-  <nav class="modes" id="modes"><button data-m="cards" class="on">🃏 Cards by Pokémon</button><button data-m="find">🔎 Find a card</button><button data-m="sealed">📦 Sealed products</button></nav>
+  <nav class="modes" id="modes"><button data-m="cards" class="on">🃏 Cards by Pokémon</button><button data-m="find">🔎 Find a card</button><button data-m="sealed">📦 Sealed products</button><button data-m="grader">🏅 Card Grader</button></nav>
   <div id="cardsView">
   <section class="hero">
     <h1>Track any Pokémon's card prices</h1>
@@ -110,18 +110,27 @@
   <div id="sealedView" hidden>
     <section class="hero slim">
       <h1>Sealed product prices</h1>
-      <p class="sub">Booster boxes, Elite Trainer Boxes, booster bundles, packs, collection boxes, tins, blisters, decks and cases — current TCGplayer market prices for every English &amp; Japanese set.</p>
+      <p class="sub">All booster packs, Elite Trainer Boxes (ETBs), Ultra-Premium Collections (UPCs), booster boxes &amp; bundles, tins, blisters, decks, collections and other sealed products — across languages, down to $1 (USD).</p>
       <div class="sfilters">
-        <div class="search"><span class="icon">⌕</span><input id="sq" type="search" placeholder="Search sealed… e.g. Prismatic ETB, 151 booster box" autocomplete="off" aria-label="Search sealed products"></div>
+        <div class="search"><span class="icon">⌕</span><input id="sq" type="search" placeholder="Search sealed… e.g. Prismatic ETB, 151 UPC, Japanese booster pack" autocomplete="off" aria-label="Search sealed products"></div>
         <select id="sSet" aria-label="Set"><option value="">All sets</option></select>
       </div>
       <div class="langs" id="sLangs">
-        <button data-l="en,ja" class="on">All languages</button>
+        <button data-l="all" class="on">All languages</button>
         <button data-l="en">🇺🇸 English</button>
         <button data-l="ja">🇯🇵 Japanese</button>
-        <button data-l="zh">中文 (Chinese)</button>
+        <button data-l="zh">🇨🇳 Chinese</button>
+        <button data-l="ko">🇰🇷 Korean</button>
+        <button data-l="other">🌐 Other</button>
       </div>
       <div class="langs types" id="sTypes"></div>
+      <div class="langs prices-filter" id="sPriceRange">
+        <button data-min="" data-max="" class="on">All prices (down to $1)</button>
+        <button data-min="0.5" data-max="10">$1 – $10</button>
+        <button data-min="0.5" data-max="25">Under $25</button>
+        <button data-min="25" data-max="100">$25 – $100</button>
+        <button data-min="100" data-max="">$100+</button>
+      </div>
       <label class="check center" id="sPokeWrap" hidden><input type="checkbox" id="sPoke"> Only sets containing <b id="sPokeName"></b> cards</label>
     </section>
     <div class="stats" id="sStats"></div>
@@ -134,13 +143,136 @@
       <div class="chartbox"><canvas id="sChart"></canvas></div>
     </div>
     <div class="toolbar">
-      <select id="sSort"><option value="price">Highest price</option><option value="priceAsc">Lowest price</option><option value="newest">Newest set</option><option value="oldest">Oldest set</option></select>
+      <select id="sSort"><option value="price">Price: high → low</option><option value="priceAsc">Price: low → high (cheapest first)</option><option value="newest">Newest set</option><option value="oldest">Oldest set</option></select>
       <label class="check"><input type="checkbox" id="sPriced" checked> Priced only</label>
       <label class="check"><input type="checkbox" id="sNoCases" checked> Hide cases</label>
       <span class="muted small" id="sCount"></span>
     </div>
     <div class="grid" id="sGrid"></div>
     <div class="more"><button class="btn ghost" id="sMore" hidden>Show more</button></div>
+  </div>
+
+  <div id="graderView" hidden>
+    <section class="hero slim">
+      <h1>Pokémon Card Grading Estimator</h1>
+      <p class="sub">Scan or upload photos of both the <b>front</b> and <b>back</b> of your card for client-side centering, corner, edge, and surface analysis — mapped to published PSA, BGS (Beckett), CGC, and SGC grading standards.</p>
+      <div class="g-hero-actions">
+        <button class="btn ghost sm" id="gDemoBtn" type="button">✨ Load sample card to test</button>
+        <span class="muted small">100% in-browser analysis — your photos never leave your device.</span>
+      </div>
+    </section>
+
+    <div class="g-scan-grid">
+      <div class="panel g-side-panel">
+        <div class="panelhead">
+          <div><h3>1. Card Front</h3><div class="muted small">Measures front centering, corners, edges &amp; surface</div></div>
+          <div class="g-side-btns">
+            <button class="btn ghost sm" id="gCamBtn_front" type="button">📷 Camera</button>
+            <label class="btn sm g-upload-btn">📁 Upload<input id="gFile_front" type="file" accept="image/*" hidden></label>
+            <input id="gCamFile_front" type="file" accept="image/*" capture="environment" hidden>
+          </div>
+        </div>
+        <div class="g-drop" id="gDrop_front">
+          <div class="g-drop-icon">🃏</div>
+          <div><b>Drop front photo here</b> or click Upload / Camera</div>
+          <div class="muted small">Tip: place card flat on a dark, contrasting surface under even lighting without glare.</div>
+        </div>
+        <div class="g-canvas-wrap" id="gCanvasWrap_front" hidden>
+          <canvas id="gCanvas_front" class="g-canvas"></canvas>
+          <div class="g-guide-bar">
+            <span class="small muted"><span class="dot cyan"></span> Outer edge · <span class="dot gold"></span> Inner frame (drag dots to align)</span>
+            <div>
+              <button class="btn ghost sm" id="gReset_front" type="button">Auto-detect</button>
+              <button class="btn ghost sm" id="gClear_front" type="button">Clear</button>
+            </div>
+          </div>
+        </div>
+        <div id="gReadout_front"></div>
+      </div>
+
+      <div class="panel g-side-panel">
+        <div class="panelhead">
+          <div><h3>2. Card Back</h3><div class="muted small">Checks back centering &amp; blue-border whitening</div></div>
+          <div class="g-side-btns">
+            <button class="btn ghost sm" id="gCamBtn_back" type="button">📷 Camera</button>
+            <label class="btn sm g-upload-btn">📁 Upload<input id="gFile_back" type="file" accept="image/*" hidden></label>
+            <input id="gCamFile_back" type="file" accept="image/*" capture="environment" hidden>
+          </div>
+        </div>
+        <div class="g-drop" id="gDrop_back">
+          <div class="g-drop-icon">🔵</div>
+          <div><b>Drop back photo here</b> or click Upload / Camera</div>
+          <div class="muted small">Back whitening along the blue border is the #1 reason modern Pokémon cards miss a 10.</div>
+        </div>
+        <div class="g-canvas-wrap" id="gCanvasWrap_back" hidden>
+          <canvas id="gCanvas_back" class="g-canvas"></canvas>
+          <div class="g-guide-bar">
+            <span class="small muted"><span class="dot cyan"></span> Outer edge · <span class="dot gold"></span> Inner frame (drag dots to align)</span>
+            <div>
+              <button class="btn ghost sm" id="gReset_back" type="button">Auto-detect</button>
+              <button class="btn ghost sm" id="gClear_back" type="button">Clear</button>
+            </div>
+          </div>
+        </div>
+        <div id="gReadout_back"></div>
+      </div>
+    </div>
+
+    <div class="panel">
+      <div class="panelhead">
+        <div><h3>3. Surface &amp; Flaw Checklist (optional)</h3><div class="muted small">Check any defects visible under angled light that a straight-on camera photo might miss.</div></div>
+      </div>
+      <div class="g-defects" id="gDefects"></div>
+    </div>
+
+    <section id="gResults" hidden>
+      <div class="g-disclaimer">
+        <b>ESTIMATE ONLY — Not an official grade.</b> Real grading companies inspect cards in person under 10× magnification and raking light. Use this estimate to decide whether a card is worth submitting.
+      </div>
+      <div class="stats" id="gSubgrades"></div>
+      <div class="g-co-grid" id="gCompanyGrid"></div>
+      <div class="g-factors" id="gFactors"></div>
+    </section>
+
+    <section class="panel g-ref">
+      <div class="panelhead">
+        <div><h3>How Grading Companies Grade Cards</h3><div class="muted small">Published centering tolerances, subgrade weighting rules, and defect standards across PSA, BGS (Beckett), CGC Cards, and SGC.</div></div>
+      </div>
+      <div class="g-table-wrap">
+        <table class="t g-std-table">
+          <thead>
+            <tr><th>Grade Tier</th><th>PSA</th><th>BGS (Beckett)</th><th>CGC Cards</th><th>SGC</th></tr>
+          </thead>
+          <tbody>
+            <tr><td><b>Top / Pristine 10</b></td><td>No Pristine tier (top is PSA 10)</td><td><b>Black Label 10</b>: all four subgrades 10 (50/50 front, ≤55/45 back). <b>Pristine 10</b>: three 10s + one 9.5.</td><td><b>Pristine 10</b>: 50/50 front centering, flawless under 10× magnification.</td><td><b>10 Pristine (Gold Label)</b>: 50/50 front centering, virtually flawless.</td></tr>
+            <tr><td><b>Gem Mint (10 / 9.5)</b></td><td><b>PSA 10</b>: Front ≤55/45, Back ≤75/25. Four sharp corners, full gloss, no stains.</td><td><b>BGS 9.5</b>: Front 50/50 one axis &amp; ≤55/45 other, Back ≤60/40. Needs ≥3 subgrades at 9.5+ (none below 9).</td><td><b>Gem Mint 10</b>: Front ≤55/45, Back ≤75/25. Sharp corners, clean surface &amp; gloss.</td><td><b>SGC 10 Gem Mint</b>: Front ≤55/45. Clean corners, edges, and surface.</td></tr>
+            <tr><td><b>Mint (9.5 / 9)</b></td><td><b>PSA 9</b>: Front ≤60/40, Back ≤90/10. One minor flaw allowed.</td><td><b>BGS 9</b>: Front ≤55/45, Back ≤70/30.</td><td><b>Mint+ 9.5 / Mint 9</b>: Front ≤60/40, Back ≤90/10. Minor wear/specks allowed.</td><td><b>9.5 Mint+ / 9 Mint</b>: Front ≤60/40. Minor corner/edge touch allowed.</td></tr>
+            <tr><td><b>NM-MT (8.5 / 8)</b></td><td><b>PSA 8</b>: Front ≤65/35, Back ≤90/10. Slight corner/edge wear.</td><td><b>BGS 8</b>: Front ≤60/40, Back ≤80/20.</td><td><b>8.5 / 8</b>: Front ≤65/35, Back ≤90/10.</td><td><b>8.5 / 8</b>: Front ≤65/35.</td></tr>
+            <tr><td><b>Near Mint (7)</b></td><td><b>PSA 7</b>: Front ≤70/30, Back ≤90/10. Light surface/corner wear.</td><td><b>BGS 7</b>: Front ≤65/35, Back ≤90/10.</td><td><b>CGC 7</b>: Front ≤70/30, Back ≤90/10.</td><td><b>7.5 / 7</b>: Front ≤70/30.</td></tr>
+            <tr><td><b>EX-MT (6) &amp; Below</b></td><td><b>PSA 6</b>: ≤80/20 front. Small dents/dimples typically cap at PSA 6; creases cap at 4–5.</td><td><b>BGS 6</b>: ≤70/30 front. <b>Subgrade Rule</b>: overall grade can be at most +0.5 above the lowest subgrade.</td><td><b>CGC 6</b>: Visible wear or minor indentation; creases drop to 4–5.</td><td><b>SGC 6</b>: ≤75/25 front; 5 = ≤80/20; 4 = ≤85/15.</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <div class="g-ref-notes">
+        <div class="box">
+          <h4>Subgrade Weighting &amp; Key Differences</h4>
+          <ul class="g-list">
+            <li><b>PSA</b> uses whole numbers (1–10, no 9.5) and holistic eye appeal, with strict 55/45 front centering for PSA 10. Writing/marks earn an <b>MK</b> qualifier; trimmed or re-colored cards are rejected as Ungradable.</li>
+            <li><b>BGS (Beckett)</b> grades four explicit subgrades (Centering, Corners, Edges, Surface). Its overall grade can never exceed <b>+0.5 above the lowest subgrade</b> (e.g., 10/10/10/8.5 caps at BGS 9).</li>
+            <li><b>CGC Cards</b> separates <b>Pristine 10</b> (50/50 centering, flawless under 10×) from <b>Gem Mint 10</b> (≤55/45 front, ≤75/25 back) and uses half-points (9.5, 8.5, 7.5…).</li>
+            <li><b>SGC</b> awards a <b>Gold Label 10 Pristine</b> (50/50) above <b>10 Gem Mint</b> (≤55/45) and does not publish a numeric back-centering cutoff, though severe back mis-cuts still reduce eye appeal.</li>
+          </ul>
+        </div>
+        <div class="box">
+          <h4>What Matters Most on Pokémon Cards</h4>
+          <ul class="g-list">
+            <li><b>Back Whitening</b>: Dark blue English Pokémon backs immediately reveal tiny white corner/edge chips; even two visible white corner dots usually drop a card from 10 to 9.</li>
+            <li><b>Holo Print Lines &amp; Scratches</b>: Factory grid/print lines on holofoils can drop Surface from 10 to 9 or 8.5 even on pack-fresh cards.</li>
+            <li><b>Dents &amp; Creases</b>: A single tiny binder dent or fingernail dimple typically caps a card at grade 6 regardless of how clean the rest of the card looks.</li>
+          </ul>
+        </div>
+      </div>
+    </section>
   </div>
 </main>
 
@@ -183,7 +315,19 @@
   <div class="row end"><button class="btn ghost" id="logoutBtn">Log out</button></div>
 </div></div>
 
+<!-- live camera modal for card grader -->
+<div class="modal" id="gCamModal" hidden><div class="sheet" role="dialog" aria-modal="true">
+  <button class="x" id="gCamClose" type="button">×</button>
+  <h3 id="gCamTitle">Scan card</h3>
+  <div class="g-cam-stage">
+    <video id="gCamVideo" autoplay playsinline></video>
+    <div class="g-cam-guide"></div>
+  </div>
+  <div class="row end" style="margin-top:12px"><button class="btn" id="gCamSnap" type="button">📸 Capture Photo</button></div>
+</div></div>
+
 <div class="toast" id="toast" hidden></div>
 <script src="app.js"></script>
+<script src="grader.js"></script>
 </body>
 </html>

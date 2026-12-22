@@ -72,27 +72,34 @@ function pullInfo(card, group) {
 const state = { groups: [], groupByKey: new Map(), cards: [], byId: new Map(), packs: new Map(), sealed: [], sealedById: new Map(), packById: new Map(), lastUpdated: null, indexedAt: null, loading: false, progress: { done: 0, total: 0 }, pokemon: [], historyDays: [], storeReady: false, indexSource: null };
 const gkey = (cat, id) => `${cat}:${id}`;
 
-// Product lists change rarely (TCGCSV's group modifiedOn tells us when), so they're kept in one store blob and
-// only re-fetched for changed groups. This keeps a rebuild after a cold start to ~1 request per group (prices).
-let productsCache = null, productsDirty = false; // Map gkey -> {modifiedOn, fetchedAt, items}
+// Compact TCGplayer image URL helper (reconstructs standard CDN URL to save ~4 MB of heap & blob storage).
+const TCG_IMG_RE = /^https:\/\/tcgplayer-cdn\.tcgplayer\.com\/product\/(\d+)_200w\.jpg$/;
+const tcgImg = c => c.img || (c.id ? `https://tcgplayer-cdn.tcgplayer.com/product/${c.id}_200w.jpg` : null);
+const compactImg = (id, url) => (url && url === `https://tcgplayer-cdn.tcgplayer.com/product/${id}_200w.jpg`) ? undefined : (url || undefined);
+const TCG_URL_PFX = 'https://www.tcgplayer.com/product/';
+const compactUrl = u => (u && u.startsWith(TCG_URL_PFX)) ? u.slice(TCG_URL_PFX.length) : u;
+const fullUrl = u => (u && !u.startsWith('http')) ? TCG_URL_PFX + u : u;
+
+// Per-group disk cache for TCGCSV product lists: keeps at most ONE group's products in memory at a time
+// instead of holding an 18 MB productsCache Map simultaneously with the card index on Render's 512 MB free tier.
 async function loadProducts(cat, g, force) {
-  const k = gkey(cat, g.groupId);
-  let products = productsCache.get(k);
-  if (!products) { // migrate the old per-file cache if present
-    const old = L.readJSON(L.cacheFile(`products-${cat}-${g.groupId}.json`), null);
-    if (old) products = { ...old, fetchedAt: Date.now() };
-  }
-  if (products && (force || products.modifiedOn !== g.modifiedOn || Date.now() - (products.fetchedAt || 0) > 7 * 864e5)) products = null;
+  const f = L.cacheFile(`products-${cat}-${g.groupId}.json`);
+  let products = L.readJSON(f, null);
+  if (products && (force || products.modifiedOn !== g.modifiedOn || (products.fetchedAt && Date.now() - products.fetchedAt > 7 * 864e5))) products = null;
   if (!products) {
     const j = await L.getJSON(`${L.TCGCSV}/${cat}/${g.groupId}/products`);
-    products = { modifiedOn: g.modifiedOn, fetchedAt: Date.now(), items: (j?.results || []).map(p => ({
-      id: p.productId, name: p.name, img: p.imageUrl, url: p.url,
-      number: L.ext(p, 'Number') || null, rarity: L.ext(p, 'Rarity') || null,
-      hp: L.ext(p, 'HP') || null, stage: L.ext(p, 'Stage') || null, type: L.ext(p, 'Card Type') || null })) };
-    productsDirty = true;
+    products = {
+      modifiedOn: g.modifiedOn,
+      fetchedAt: Date.now(),
+      items: (j?.results || []).map(p => ({
+        id: p.productId, name: p.name, img: p.imageUrl, url: p.url,
+        number: L.ext(p, 'Number') || null, rarity: L.ext(p, 'Rarity') || null,
+        hp: L.ext(p, 'HP') || null, stage: L.ext(p, 'Stage') || null, type: L.ext(p, 'Card Type') || null,
+      })),
+    };
+    try { L.writeJSON(f, products); } catch {}
   }
-  if (productsCache.get(k) !== products) { productsCache.set(k, products); productsDirty = true; }
-  return products.items;
+  return products.items || [];
 }
 
 const PACK_EXCLUDE = /\b(box|case|bundle|display|blister|code|lot|half|tin|build|bulk|packs|deck|set of)\b/i;
@@ -108,31 +115,45 @@ function pickPack(products, priceMap, groupName) {
 }
 
 // ---------- sealed products ----------
+// Priority order matters: UPC/SPC before generic Collection/Box; Mini Booster Pack / Prize Pack before Booster Bundle.
 const SEALED_TYPES = [
-  ['Case', /\bcase\b/i],
-  ['Booster Box', /booster box|booster display box|expansion pack box|enhanced expansion box|\b(36|24|18|30|10)[- ]pack box/i],
+  ['Case', /\bcase\b|master carton/i],
+  ['UPC / Premium', /ultra[- ]?premium|\bupc\b|super[- ]?premium|\bspc\b|premium tournament collection|premium figure collection|premium collection/i],
+  ['Booster Box', /booster box|booster display box|expansion pack box|enhanced expansion box|high class pack box|\b(36|24|18|30|20|15|10)[- ]pack box/i],
   ['Elite Trainer Box', /elite trainer box|\betb\b/i],
+  ['Booster Pack', /mini booster pack|\b(booster|sleeved booster|expansion|fun|prize|promo|sample)s?\s*pack\b|\bpack$|\bpack\s*[\[(]/i],
   ['Booster Bundle', /booster bundle/i],
+  ['Blister', /blister|checklane/i],
+  ['Tin', /mini tin|\btins?\b|collector chest|lunchbox/i],
   ['Display', /\bdisplay\b/i],
-  ['Booster Pack', /\b(booster|sleeved booster|expansion) pack\b|\bpack$|\bpack\s*[\[(]/i],
-  ['Blister', /blister/i],
-  ['Tin', /\btins?\b/i],
-  ['Deck', /\bdecks?\b|build\s*(&|and)\s*battle|starter set|battle academy/i],
-  ['Collection / Box', /collection|premium|\bbox\b|bundle|gift set|special set/i],
+  ['Deck', /\bdecks?\b|build\s*(&|and)\s*battle|starter set|battle academy|prerelease kit|trainer kit|my first battle|launch kit/i],
+  ['Collection / Box', /collection|\bbox\b|bundle|gift set|special set|trading card game classic|figure set|pin set/i],
+  ['Other Sealed', null], // catch-all for any remaining unnumbered non-excluded sealed product
 ];
-const SEALED_EXCLUDE = /code card|\benergy\b|sleeves?\b(?!.*(pack|box))|binder$|playmat|deck box$|coin$|\bjumbo\b|oversize/i;
+const SEALED_EXCLUDE = /code card|^basic\s+\w+\s+energy\b|\benergy card\b|sleeves?\b(?!.*(pack|box|etb|elite trainer))|binder$|portfolio$|playmat|deck box$|coin$|\bjumbo\b|oversize|damage counter|dice bag|marker set/i;
+function detectSealedLang(name, fallbackLang) {
+  const s = String(name || '');
+  if (/\b(simplified chinese|s-chinese|chinese)\b/i.test(s)) return 'zh';
+  if (/\b(traditional chinese|t-chinese)\b/i.test(s)) return 'zh';
+  if (/\bkorean\b/i.test(s)) return 'ko';
+  if (/\b(spanish|french|german|italian|portuguese|thai|indonesian)\b/i.test(s)) return 'other';
+  if (/\bjapanese\b/i.test(s)) return 'ja';
+  return fallbackLang;
+}
 function sealedType(p) {
   if (p.number || p.hp || p.stage || p.rarity || SEALED_EXCLUDE.test(p.name)) return null;
-  for (const [t, re] of SEALED_TYPES) if (re.test(p.name)) return t;
+  for (const [t, re] of SEALED_TYPES) if (re && re.test(p.name)) return t;
+  // Catch-all: include remaining unnumbered non-excluded sealed items (e.g., Trainer Kits, Special Sets, Promo Packs)
+  if (/\b(kit|set|pack|chest|collection|box|tin|deck|bundle|display|case|carton|pouch|bag|ball|calendar|edition|battle|classic|exclusive|promo)\b/i.test(p.name)) return 'Other Sealed';
   return null;
 }
 
-const INDEX_V = 3; // v2: trainer/item/energy cards included (t:1); v3: unnumbered card-like products (prize/promo cards)
+const INDEX_V = 4; // v4: compact card schema (saves ~40% heap) + expanded sealed types (UPC/Premium, Other Sealed, multi-lang detection)
 async function buildIndex(force = false) {
   if (state.loading) return; state.loading = true;
   const t0 = Date.now();
   try {
-    if (!productsCache) { const b = await store.getBlob('cache:products').catch(e => { log('products cache read failed', e.message); return null; }); productsCache = new Map(b ? Object.entries(b) : []); productsDirty = false; }
+    speciesIx = null; // free derived species map before indexing to keep peak heap low
     const stamp = await L.getText('https://tcgcsv.com/last-updated.txt').catch(() => new Date().toISOString());
     const groups = [];
     for (const c of L.CATEGORIES) {
@@ -141,7 +162,7 @@ async function buildIndex(force = false) {
     }
     state.progress = { done: 0, total: groups.length };
     log(`Indexing ${groups.length} groups (prices stamp ${stamp})`);
-    const cards = [], packs = new Map(), snapshot = {}, sealed = [];
+    let cards = [], packs = new Map(), snapshot = {}, sealed = [];
     let i = 0;
     const worker = async () => {
       while (i < groups.length) {
@@ -151,34 +172,52 @@ async function buildIndex(force = false) {
           const prices = await L.groupPrices(g.cat, g.groupId, stamp);
           const priceMap = new Map();
           for (const [id, sub, low, mid, high, market] of prices) {
-            if (!priceMap.has(id)) priceMap.set(id, []);
-            priceMap.get(id).push({ sub, low, mid, high, market });
-            if (market != null) snapshot[`${id}|${sub}`] = market;
+            let arr = priceMap.get(id);
+            if (!arr) priceMap.set(id, arr = []);
+            arr.push({ sub, low, mid, high, market });
           }
+          const recSnap = (id) => {
+            const arr = priceMap.get(id);
+            if (!arr) return;
+            for (const pr of arr) if (pr.market != null) snapshot[`${id}|${pr.sub}`] = pr.market;
+          };
           const pack = pickPack(products, priceMap, g.name);
-          if (pack) packs.set(gkey(g.cat, g.groupId), pack);
-          for (const p of products) { const t = sealedType(p); if (t) sealed.push({ id: p.id, name: p.name, img: p.img, url: p.url, type: t, cat: g.cat, lang: g.lang, groupId: g.groupId, n: p.name.toLowerCase(), prices: priceMap.get(p.id) || [] }); }
+          if (pack) { packs.set(gkey(g.cat, g.groupId), pack); recSnap(pack.id); }
           g.tierCounts = {};
+          const rates = PULL.sets[String(g.groupId)]?.rates || {};
+          const checkSwshV = g.cat === 3 && (rates['Pokémon V'] || rates['Pokémon VMAX']);
           for (const p of products) {
+            const st = sealedType(p);
+            if (st) {
+              const sl = detectSealedLang(p.name, g.lang);
+              const img = compactImg(p.id, p.img);
+              const item = { id: p.id, name: p.name, url: compactUrl(p.url), type: st, cat: g.cat, lang: sl, groupId: g.groupId, n: p.name.toLowerCase(), prices: priceMap.get(p.id) || [] };
+              if (img) item.img = img;
+              sealed.push(item);
+              recSnap(p.id);
+              continue;
+            }
             // Unnumbered products are indexed only if they look like a card (rarity/HP/stage) — this picks up prize/trophy and
             // unnumbered promo cards (e.g. Pokemon Illustrator) while code cards and sealed product stay out.
             if (!p.number && (!(p.rarity || p.hp || p.stage) || /^code card/i.test(p.name))) continue;
-            if (p.number) g.tierCounts[p.rarity] = (g.tierCounts[p.rarity] || 0) + 1;
-            // Every numbered card is indexed (Pokémon, trainers, items, energy); non-Pokémon get t:1 so the by-Pokémon view skips them.
-            const c = { ...p, cat: g.cat, lang: g.lang, groupId: g.groupId, n: norm(p.name.replace(/\s-\s.*$/, '')), prices: priceMap.get(p.id) || [] };
+            if (p.number) {
+              g.tierCounts[p.rarity] = (g.tierCounts[p.rarity] || 0) + 1;
+              if (checkSwshV) { const t = tierFor(p, g); if (t && t.startsWith('Pokémon')) g.tierCounts[t] = (g.tierCounts[t] || 0) + 1; }
+            }
+            // Compact card record: strip hp/stage/type (only needed for t:1) & standard TCGplayer img URL
+            const img = compactImg(p.id, p.img);
+            const c = { id: p.id, name: p.name, url: compactUrl(p.url), number: p.number, rarity: p.rarity, cat: g.cat, lang: g.lang, groupId: g.groupId, n: norm(p.name.replace(/\s-\s.*$/, '')), prices: priceMap.get(p.id) || [] };
+            if (img) c.img = img;
             if (!(p.hp || p.stage)) c.t = 1;
             cards.push(c);
-          }
-          // SWSH V / VMAX tier counts (regular, main-set numbered)
-          const rates = PULL.sets[String(g.groupId)]?.rates || {};
-          if (g.cat === 3 && (rates['Pokémon V'] || rates['Pokémon VMAX'])) {
-            for (const p of products) { if (!p.number) continue; const t = tierFor(p, g); if (t && t.startsWith('Pokémon')) g.tierCounts[t] = (g.tierCounts[t] || 0) + 1; }
+            recSnap(p.id);
           }
         } catch (e) { log('group failed', g.cat, g.groupId, g.name, e.message); }
         state.progress.done++;
+        if (state.progress.done % 25 === 0) await L.sleep(0); // yield for incremental GC
       }
     };
-    await Promise.all(Array.from({ length: 6 }, worker));
+    await Promise.all(Array.from({ length: 3 }, worker));
     for (const g of groups) { // subset -> parent set pack fallback
       const k = gkey(g.cat, g.groupId); if (packs.has(k)) continue;
       const base = g.name.toLowerCase(); let best = null;
@@ -191,25 +230,47 @@ async function buildIndex(force = false) {
     }
     applyIndex({ v: INDEX_V, stamp, indexedAt: new Date().toISOString(), groups, cards, sealed, packs: [...packs.entries()] });
     state.indexSource = 'built';
-    log(`Indexed ${cards.length} cards (${cards.filter(c => c.t).length} trainer/energy, ${cards.filter(c => c.lang === 'ja').length} Japanese), ${packs.size} sets with a pack price, ${sealed.length} sealed products in ${((Date.now() - t0) / 1000).toFixed(1)}s`);
-    // Persist: today's price snapshot (tracked products only), the index (for fast cold starts), the product cache.
-    const tracked = new Set([...cards.map(c => c.id), ...sealed.map(x => x.id), ...[...packs.values()].map(p => p.id)]);
-    const snap = {}; for (const [k, m] of Object.entries(snapshot)) if (tracked.has(+k.split('|')[0])) snap[k] = m;
+    const mem = process.memoryUsage();
+    log(`Indexed ${cards.length} cards (${cards.filter(c => c.t).length} trainer/energy, ${cards.filter(c => c.lang === 'ja').length} Japanese), ${packs.size} sets with a pack price, ${sealed.length} sealed products in ${((Date.now() - t0) / 1000).toFixed(1)}s [RSS ${Math.round(mem.rss / 1048576)}MB, heap ${Math.round(mem.heapUsed / 1048576)}MB]`);
+    // Persist: today's price snapshot (already filtered to tracked products) + the compact index.
     const day = String(stamp).slice(0, 10);
     try {
-      await store.putBlob(`history:${day}`, snap); histAddDay(day, snap);
+      await store.putBlob(`history:${day}`, snapshot); histAddDay(day, snapshot);
+      snapshot = null; // release ~90k-key snapshot before serializing index:latest
       if (!state.historyDays.includes(day)) state.historyDays = [...state.historyDays, day].sort();
       await store.putBlob('index:latest', indexSnapshot());
-      if (productsDirty) { await store.putBlob('cache:products', Object.fromEntries(productsCache)); productsDirty = false; }
-      log(`Saved index + history ${day} to ${store.kind} store`);
+      const mem2 = process.memoryUsage();
+      log(`Saved index + history ${day} to ${store.kind} store [RSS ${Math.round(mem2.rss / 1048576)}MB, heap ${Math.round(mem2.heapUsed / 1048576)}MB]`);
     } catch (e) { log('saving index/history failed', e.message); }
-  } finally { state.loading = false; productsCache = null; }
+  } finally { state.loading = false; }
 }
-function indexSnapshot() { return { v: INDEX_V, stamp: state.lastUpdated, indexedAt: state.indexedAt, groups: state.groups, cards: state.cards, sealed: state.sealed, packs: [...state.packs.entries()] }; }
+const packPrices = ps => ps.map(p => [p.sub, p.low, p.mid, p.high, p.market]);
+const unpackPrices = ps => (ps || []).map(p => Array.isArray(p) ? { sub: p[0], low: p[1], mid: p[2], high: p[3], market: p[4] } : p);
+function indexSnapshot() {
+  // Compact tuple encoding cuts index:latest JSON size by ~55%, keeping JSON.stringify peak RSS low on Render's 512 MB free tier.
+  return {
+    v: INDEX_V, compact: 1, stamp: state.lastUpdated, indexedAt: state.indexedAt, groups: state.groups,
+    cards: state.cards.map(c => [c.id, c.name, c.url || '', c.number || '', c.rarity || '', c.cat, c.lang, c.groupId, c.t ? 1 : 0, c.img || '', packPrices(c.prices)]),
+    sealed: state.sealed.map(x => [x.id, x.name, x.url || '', x.type, x.cat, x.lang, x.groupId, x.img || '', packPrices(x.prices)]),
+    packs: [...state.packs.entries()],
+  };
+}
 function applyIndex(s) {
+  speciesIx = null;
+  const cards = s.compact ? s.cards.map(a => {
+    const c = { id: a[0], name: a[1], url: a[2] || null, number: a[3] || null, rarity: a[4] || null, cat: a[5], lang: a[6], groupId: a[7], n: norm(a[1].replace(/\s-\s.*$/, '')), prices: unpackPrices(a[10]) };
+    if (a[8]) c.t = 1;
+    if (a[9]) c.img = a[9];
+    return c;
+  }) : s.cards;
+  const sealed = s.compact ? s.sealed.map(a => {
+    const x = { id: a[0], name: a[1], url: a[2] || null, type: a[3], cat: a[4], lang: a[5], groupId: a[6], n: a[1].toLowerCase(), prices: unpackPrices(a[8]) };
+    if (a[7]) x.img = a[7];
+    return x;
+  }) : s.sealed;
   state.groups = s.groups; state.groupByKey = new Map(s.groups.map(g => [gkey(g.cat, g.groupId), g]));
-  state.sealed = s.sealed; state.sealedById = new Map(s.sealed.map(x => [x.id, x]));
-  state.cards = s.cards; state.byId = new Map(s.cards.map(c => [c.id, c])); state.packs = new Map(s.packs);
+  state.sealed = sealed; state.sealedById = new Map(sealed.map(x => [x.id, x]));
+  state.cards = cards; state.byId = new Map(cards.map(c => [c.id, c])); state.packs = new Map(s.packs);
   state.packById = new Map(s.packs.map(([k, p]) => [p.id, { ...p, groupKey: k }]));
   state.lastUpdated = s.stamp; state.indexedAt = s.indexedAt;
   state.progress = { done: s.groups.length, total: s.groups.length };
@@ -319,7 +380,7 @@ async function cardmarketTrend(productId, dexId) {
 function serializeCard(c, prices = c.prices) {
   const g = state.groupByKey.get(gkey(c.cat, c.groupId));
   return {
-    id: c.id, source: 'tcgcsv', lang: c.lang, name: c.name, number: c.number, rarity: c.rarity, img: c.img, url: c.url,
+    id: c.id, source: 'tcgcsv', lang: c.lang, name: c.name, number: c.number, rarity: c.rarity, img: tcgImg(c), url: fullUrl(c.url),
     event: CS.ev.has(c.id) ? { kind: CS.ev.get(c.id), label: EVENT_LABEL[CS.ev.get(c.id)], note: EVENTS.tcgplayer[c.id]?.note || null, reportedSales: EVENTS.tcgplayer[c.id]?.reportedSales || null, pricecharting: EVENTS.tcgplayer[c.id]?.pricecharting || null } : null,
     set: { id: g.groupId, cat: g.cat, name: g.name, abbr: g.abbr, released: g.published },
     prices, pack: state.packs.get(gkey(c.cat, c.groupId)) || null,
@@ -491,6 +552,7 @@ function eventKeywords(c, kind, gname) {
 const CS = { kw: new Map(), ev: new Map(), nameIdx: new Map(), nameVocab: [], setIdx: new Map(), setVocab: [], groupCards: new Map(), gnorm: new Map(), numIdx: new Map() };
 function buildCardSearch() {
   const t0 = Date.now();
+  CS.kw.clear(); CS.ev.clear(); CS.nameIdx.clear(); CS.setIdx.clear(); CS.groupCards.clear(); CS.gnorm.clear(); CS.numIdx.clear(); CS.nameVocab = []; CS.setVocab = [];
   const nameIdx = new Map(), setIdx = new Map(), groupCards = new Map(), gnorm = new Map(), numIdx = new Map();
   const push = (m, k, v) => { let a = m.get(k); if (!a) m.set(k, a = []); a.push(v); };
   for (const g of state.groups) {
@@ -831,28 +893,66 @@ function curatedSearch(toks) {
   return EVENTS.cards.filter(e => { const t = curatedText(e); return words.every(w => t.includes(` ${w}`)); }).map(serializeCurated);
 }
 
-const sealedPrice = x => { const ps = x.prices.filter(p => p.market != null); if (ps.length) return ps[0].market; const m = x.prices.find(p => p.mid != null); return m ? m.mid : null; };
+const sealedPrice = x => {
+  const m = x.prices.find(p => p.market != null && p.market > 0);
+  if (m) return m.market;
+  const d = x.prices.find(p => p.mid != null && p.mid > 0);
+  if (d) return d.mid;
+  const l = x.prices.find(p => p.low != null && p.low > 0);
+  return l ? l.low : null;
+};
 function serializeSealed(x) {
   const g = state.groupByKey.get(gkey(x.cat, x.groupId));
-  return { id: x.id, name: x.name, type: x.type, lang: x.lang, img: x.img, url: x.url,
+  return { id: x.id, name: x.name, type: x.type, lang: x.lang, img: tcgImg(x), url: fullUrl(x.url),
     set: { id: g.groupId, cat: g.cat, name: g.name, abbr: g.abbr, released: g.published },
     prices: x.prices, history: x.prices.map(p => ({ sub: p.sub, points: histPoints(`${x.id}|${p.sub}`) })) };
 }
 function sealedSets(langs) {
   const counts = new Map();
-  for (const x of state.sealed) if (langs.includes(x.lang)) { const k = gkey(x.cat, x.groupId); const c = counts.get(k) || { n: 0, priced: 0 }; c.n++; if (sealedPrice(x) != null) c.priced++; counts.set(k, c); }
+  const allLangs = !langs.length || langs.includes('all');
+  for (const x of state.sealed) if (allLangs || langs.includes(x.lang)) { const k = gkey(x.cat, x.groupId); const c = counts.get(k) || { n: 0, priced: 0 }; c.n++; if (sealedPrice(x) != null) c.priced++; counts.set(k, c); }
   return [...counts.entries()].map(([k, c]) => { const g = state.groupByKey.get(k); return { cat: g.cat, groupId: g.groupId, name: g.name, lang: g.lang, released: g.published, count: c.n, priced: c.priced }; })
     .sort((a, b) => String(b.released || '').localeCompare(String(a.released || '')));
 }
-function sealedSearch({ q, type, langs, cat, groupId, pokemon, exclude }) {
+function sealedSearch({ q, type, langs, cat, groupId, pokemon, exclude, sort = 'price', minPrice = null, maxPrice = null, pricedOnly = false }) {
   const terms = String(q || '').toLowerCase().split(/\s+/).filter(Boolean);
   let groups = null;
   if (pokemon) { const pq = norm(pokemon); groups = new Set(state.cards.filter(c => !c.t && c.n.includes(pq)).map(c => gkey(c.cat, c.groupId))); }
-  const out = state.sealed.filter(x => langs.includes(x.lang) && (!type || x.type === type) && (!exclude || x.type !== exclude) && (!groupId || (x.groupId === +groupId && x.cat === +cat))
-    && (!groups || groups.has(gkey(x.cat, x.groupId)))
-    && terms.every(t => (x.n + ' ' + state.groupByKey.get(gkey(x.cat, x.groupId)).name.toLowerCase()).includes(t)));
-  out.sort((a, b) => (sealedPrice(b) ?? -1) - (sealedPrice(a) ?? -1)); // most expensive first, unpriced last
-  return { total: out.length, items: out.slice(0, groupId ? 500 : 300).map(serializeSealed) };
+  const allLangs = !langs.length || langs.includes('all');
+  const minP = minPrice !== null && minPrice !== '' && Number.isFinite(+minPrice) ? +minPrice : null;
+  const maxP = maxPrice !== null && maxPrice !== '' && Number.isFinite(+maxPrice) ? +maxPrice : null;
+  const langCounts = {};
+  const out = [];
+  let pricedCount = 0, lowest = null, highest = null;
+  for (const x of state.sealed) {
+    if (!allLangs && !langs.includes(x.lang)) continue;
+    if (type && x.type !== type) continue;
+    if (exclude && x.type === exclude) continue;
+    if (groupId && (x.groupId !== +groupId || x.cat !== +cat)) continue;
+    if (groups && !groups.has(gkey(x.cat, x.groupId))) continue;
+    if (terms.length) {
+      const hay = x.n + ' ' + (state.groupByKey.get(gkey(x.cat, x.groupId))?.name || '').toLowerCase();
+      if (!terms.every(t => hay.includes(t))) continue;
+    }
+    const pr = sealedPrice(x);
+    if (pricedOnly && pr == null) continue;
+    if (minP != null && (pr == null || pr < minP)) continue;
+    if (maxP != null && (pr == null || pr > maxP)) continue;
+    out.push(x);
+    langCounts[x.lang] = (langCounts[x.lang] || 0) + 1;
+    if (pr != null) {
+      pricedCount++;
+      if (lowest === null || pr < lowest) lowest = pr;
+      if (highest === null || pr > highest) highest = pr;
+    }
+  }
+  const rel = x => { const r = state.groupByKey.get(gkey(x.cat, x.groupId))?.published; return r ? Date.parse(r) || 0 : 0; };
+  if (sort === 'priceAsc') out.sort((a, b) => (sealedPrice(a) ?? 1e12) - (sealedPrice(b) ?? 1e12));
+  else if (sort === 'newest') out.sort((a, b) => rel(b) - rel(a) || (sealedPrice(b) ?? -1) - (sealedPrice(a) ?? -1));
+  else if (sort === 'oldest') out.sort((a, b) => (rel(a) || 1e15) - (rel(b) || 1e15) || (sealedPrice(b) ?? -1) - (sealedPrice(a) ?? -1));
+  else out.sort((a, b) => (sealedPrice(b) ?? -1) - (sealedPrice(a) ?? -1)); // most expensive first, unpriced last
+  const limit = groupId ? 500 : 300;
+  return { total: out.length, pricedCount, lowestPrice: lowest, highestPrice: highest, langCounts, items: out.slice(0, limit).map(serializeSealed) };
 }
 
 // ---------- current price lookup for alerts ----------
@@ -1006,7 +1106,7 @@ const server = http.createServer(async (req, res) => {
         } finally { alertCheckRunning = false; }
       }
 
-      if (p === '/api/status') return send(res, 200, { ready: state.cards.length > 0, loading: state.loading, progress: state.progress, cards: state.cards.length, japaneseCards: state.cards.filter(c => c.lang === 'ja').length, trainerCards: state.cards.filter(c => c.t).length, indexVersion: state.indexV, sets: state.groups.length, packs: state.packs.size, sealed: (state.sealed || []).length, pricesUpdated: state.lastUpdated, indexedAt: state.indexedAt, historyDays: state.historyDays, storage: store.kind, pullRates: PULL._about, fx: { eurUsd: L.fxNow().rate, date: L.fxNow().date, source: L.fxNow().source } });
+      if (p === '/api/status') { const m = process.memoryUsage(); return send(res, 200, { ready: state.cards.length > 0, loading: state.loading, progress: state.progress, cards: state.cards.length, japaneseCards: state.cards.filter(c => c.lang === 'ja').length, trainerCards: state.cards.filter(c => c.t).length, indexVersion: state.indexV, sets: state.groups.length, packs: state.packs.size, sealed: (state.sealed || []).length, pricesUpdated: state.lastUpdated, indexedAt: state.indexedAt, historyDays: state.historyDays, storage: store.kind, memMB: { rss: Math.round(m.rss / 1048576), heapUsed: Math.round(m.heapUsed / 1048576), heapTotal: Math.round(m.heapTotal / 1048576) }, pullRates: PULL._about, fx: { eurUsd: L.fxNow().rate, date: L.fxNow().date, source: L.fxNow().source } }); }
       if (p === '/api/pokemon') return send(res, 200, state.pokemon);
       if (p === '/api/search') {
         if (!state.cards.length) return send(res, 503, { error: 'Price index is still loading, try again in a moment', progress: state.progress });
@@ -1017,12 +1117,27 @@ const server = http.createServer(async (req, res) => {
       }
       if (p === '/api/sealed/sets' || p === '/api/sealed') {
         if (!state.cards.length) return send(res, 503, { error: 'Price index is still loading, try again in a moment' });
-        const langs = (u.searchParams.get('langs') || 'en,ja').split(',');
-        const zhNote = langs.some(l => l.startsWith('zh')) ? 'Chinese sealed products: no free price source exists (TCGplayer/TCGCSV only cover English and Japanese, and TCGdex has no sealed products), so none are shown.' : null;
-        if (p === '/api/sealed/sets') return send(res, 200, { sets: sealedSets(langs), note: zhNote });
+        const langsRaw = (u.searchParams.get('langs') || 'all').split(',').map(s => s.trim()).filter(Boolean);
+        const langs = langsRaw.length ? langsRaw : ['all'];
+        const nonTcgNote = langs.every(l => ['zh', 'zh-tw', 'zh-cn', 'ko', 'other'].includes(l))
+          ? 'TCGplayer/TCGCSV primarily lists English and Japanese sealed products (any Chinese, Korean, or other-language sealed listings present on TCGplayer appear automatically when listed). No prices are invented.'
+          : null;
+        if (p === '/api/sealed/sets') return send(res, 200, { sets: sealedSets(langs), note: nonTcgNote });
         await withHistory();
-        const r = sealedSearch({ q: u.searchParams.get('q'), type: u.searchParams.get('type'), langs, cat: u.searchParams.get('cat'), groupId: u.searchParams.get('groupId'), pokemon: u.searchParams.get('pokemon'), exclude: u.searchParams.get('exclude') });
-        return send(res, 200, { pricesUpdated: state.lastUpdated, ...r, types: SEALED_TYPES.map(t => t[0]), note: zhNote });
+        const r = sealedSearch({
+          q: u.searchParams.get('q'),
+          type: u.searchParams.get('type'),
+          langs,
+          cat: u.searchParams.get('cat'),
+          groupId: u.searchParams.get('groupId'),
+          pokemon: u.searchParams.get('pokemon'),
+          exclude: u.searchParams.get('exclude'),
+          sort: u.searchParams.get('sort') || 'price',
+          minPrice: u.searchParams.get('minPrice'),
+          maxPrice: u.searchParams.get('maxPrice'),
+          pricedOnly: u.searchParams.get('pricedOnly') === '1',
+        });
+        return send(res, 200, { pricesUpdated: state.lastUpdated, ...r, types: SEALED_TYPES.map(t => t[0]), note: nonTcgNote });
       }
       if (p === '/api/cardsearch') {
         if (!state.cards.length) return send(res, 503, { error: 'Price index is still loading, try again in a moment', progress: state.progress });
@@ -1162,7 +1277,7 @@ const server = http.createServer(async (req, res) => {
             const cur = EVENTS.cards.find(e => e.cpId === b.cpId), tcg = /^tcg-(\d+)$/.exec(b.cpId), tc = tcg && state.byId.get(+tcg[1]);
             item = { kind: 'card', source: 'cardprice', cpId: b.cpId, field, productId: tc ? tc.id : null, subType: null, name: `${cur?.name || tc?.name || info.name} — ${AL.CP_FIELDS[field]}`,
               set: cur?.set || (tc && state.groupByKey.get(gkey(tc.cat, tc.groupId))?.name) || 'CardPrice', language: cur?.lang || tc?.lang || 'ja', currency: 'USD',
-              priceField: `CardPrice ${AL.CP_FIELDS[field]} price (thin data: ${info.sales ? `${info.sales.count90d} recorded sale${info.sales.count90d === 1 ? '' : 's'} in 90 days` : 'no recorded sales'})`, url: info.url, img: cur?.img || tc?.img || null };
+              priceField: `CardPrice ${AL.CP_FIELDS[field]} price (thin data: ${info.sales ? `${info.sales.count90d} recorded sale${info.sales.count90d === 1 ? '' : 's'} in 90 days` : 'no recorded sales'})`, url: info.url, img: cur?.img || (tc ? tcgImg(tc) : null) };
           } else if (b.source === 'tcgdex') {
             const lang = ['zh-tw', 'zh-cn'].includes(b.lang) ? b.lang : null;
             const c = lang && await L.tcgdexCard(lang, String(b.tcgdexId || '')).catch(() => null);
@@ -1173,7 +1288,7 @@ const server = http.createServer(async (req, res) => {
             const x = state.sealedById.get(+b.productId); if (!x) return send(res, 400, { error: 'Unknown sealed product' });
             const g = state.groupByKey.get(gkey(x.cat, x.groupId));
             const sub = (x.prices.find(p => p.sub === b.subType) || x.prices[0])?.sub || null;
-            item = { kind: 'sealed', sealedType: x.type, source: 'tcgcsv', category: g.cat, groupId: g.groupId, productId: x.id, subType: sub, name: x.name, set: g.name, language: g.lang, currency: 'USD', priceField: 'TCGplayer market (mid if no market)', url: x.url, img: x.img };
+            item = { kind: 'sealed', sealedType: x.type, source: 'tcgcsv', category: g.cat, groupId: g.groupId, productId: x.id, subType: sub, name: x.name, set: g.name, language: g.lang, currency: 'USD', priceField: 'TCGplayer market (mid if no market)', url: fullUrl(x.url), img: tcgImg(x) };
           } else if (b.kind === 'pack') {
             const pk = state.packById.get(+b.productId); if (!pk) return send(res, 400, { error: 'Unknown pack' });
             const g = state.groupByKey.get(pk.groupKey);
@@ -1183,7 +1298,7 @@ const server = http.createServer(async (req, res) => {
             const g = state.groupByKey.get(gkey(c.cat, c.groupId));
             const sub = (c.prices.find(x => x.sub === b.subType) || c.prices[0])?.sub || null;
             const edl = editionLabel(c, edOf(sub));
-            item = { kind: 'card', source: 'tcgcsv', category: g.cat, groupId: g.groupId, productId: c.id, subType: sub, name: edl ? `${c.name} — ${edl}` : c.name, edition: edl, set: g.name, language: g.lang, currency: 'USD', priceField: 'TCGplayer market (mid if no market)', url: c.url, img: c.img };
+            item = { kind: 'card', source: 'tcgcsv', category: g.cat, groupId: g.groupId, productId: c.id, subType: sub, name: edl ? `${c.name} — ${edl}` : c.name, edition: edl, set: g.name, language: g.lang, currency: 'USD', priceField: 'TCGplayer market (mid if no market)', url: fullUrl(c.url), img: tcgImg(c) };
           }
           const existing = all.find(a => a.profile === user.username && a.source === item.source && (item.source === 'tcgdex' ? a.tcgdexId === item.tcgdexId : item.source === 'cardprice' ? a.cpId === item.cpId && a.field === item.field : a.productId === item.productId && a.subType === item.subType && a.kind === item.kind));
           let saved;
@@ -1219,7 +1334,7 @@ server.listen(PORT, '0.0.0.0', () => log(`Listening on port ${PORT} (${PROD ? 'p
   state.storeReady = true; storeReadyResolve();
   await loadPokemon().catch(e => log('PokeAPI failed', e.message));
   const snap = await store.getBlob('index:latest').catch(e => { log('saved index read failed', e.message); return null; });
-  if ((snap?.v === 1 || snap?.v === INDEX_V) && snap.cards?.length) { applyIndex(snap); state.indexSource = 'saved'; log(`Loaded saved index (prices ${snap.stamp}) in ${Date.now() - t0}ms`); }
+  if (snap?.v === INDEX_V && snap.cards?.length) { applyIndex(snap); state.indexSource = 'saved'; log(`Loaded saved index (prices ${snap.stamp}) in ${Date.now() - t0}ms`); }
   state.historyDays = (await store.listBlobs('history:').catch(() => [])).map(n => n.slice(8));
   const refresh = async () => {
     try { const s = await L.getText('https://tcgcsv.com/last-updated.txt'); if (s !== state.lastUpdated || state.indexV !== INDEX_V) await buildIndex(); }
