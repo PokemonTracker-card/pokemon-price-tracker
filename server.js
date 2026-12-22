@@ -302,10 +302,18 @@ function ensureHistory() {
   if (hist.loaded) return Promise.resolve();
   if (!hist.loading) hist.loading = (async () => {
     const t0 = Date.now();
-    const names = (await store.listBlobs('history:')).slice(-HISTORY_DAYS);
-    const snaps = await pool(names, 4, n => store.getBlob(n));
-    names.forEach((n, i) => { if (snaps[i] && !hist.days.includes(n.slice(8))) histAddDay(n.slice(8), snaps[i]); });
-    hist.loaded = true; log(`Loaded ${hist.days.length} days of price history in ${Date.now() - t0}ms`);
+    const maxDays = Math.min(HISTORY_DAYS, 90);
+    const names = (await store.listBlobs('history:')).slice(-maxDays);
+    // Load one day at a time so at most ONE raw snapshot object (~5 MB) is in heap before converting to a compact Float32Array.
+    for (const n of names) {
+      const day = n.slice(8);
+      if (hist.days.includes(day)) continue;
+      const snap = await store.getBlob(n);
+      if (snap) histAddDay(day, snap);
+    }
+    hist.loaded = true;
+    const m = process.memoryUsage();
+    log(`Loaded ${hist.days.length} days of price history in ${Date.now() - t0}ms [RSS ${Math.round(m.rss / 1048576)}MB, heap ${Math.round(m.heapUsed / 1048576)}MB]`);
   })().catch(e => { log('history load failed', e.message); hist.loading = null; });
   return hist.loading;
 }
